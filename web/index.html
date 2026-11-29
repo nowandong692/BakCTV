@@ -164,6 +164,7 @@
       <button class="ctrl" id="voiceBtn">🎭 목소리: 그대로</button>
       <button class="ctrl" id="invertBtn">🎨 색상 반전</button>
       <button class="ctrl" id="fullBtn">⛶ 전체화면</button>
+      <button class="ctrl" id="fixConnBtn" style="display:none;background:#f2a33a;color:#111">🔧 연결 문제 해결</button>
       <button class="ctrl" id="bgBtn">🖼 배경 바꾸기</button>
       <button class="ctrl" id="bgResetBtn">↺ 기본 배경</button>
       <button class="ctrl danger" id="stopView">■ 나가기</button>
@@ -492,31 +493,40 @@ async function startViewer() {
   const code = getCode(); if (!code) return;
   ensureAudioCtx();
   // 화면을 띄우기 전에 대기 상태(배경 이미지)로 먼저 맞춤 → 빈 영상 칸이 보이지 않게
-  setViewStatus('연결 중…', '', '촬영 기기를 찾는 중…');
+  connFailMsg = null; hideFixBtn();
+  setViewStatus('연결 중…', '', '연결 서버에 접속하는 중…');
   show('viewScreen');
   keepAwake();
   const target = await roomId(code);
   viewTarget = target;
   peer = new Peer(PEER_OPTS);
+  // 1단계: 연결 서버 접속 (10초 넘게 안 되면 안내)
+  clearTimeout(serverTimer);
+  serverTimer = setTimeout(() => {
+    if (peer && !peer.open) setViewStatus('연결 중…', '', '연결 서버에 접속하지 못하고 있어요.\n인터넷 연결을 확인하거나, 브라우저의 광고 차단 기능을 꺼 보세요.');
+  }, 10000);
+  peer.on('open', () => clearTimeout(serverTimer));
 
   const connect = () => {
     clearTimeout(retryTimer);
     if (!peer || peer.destroyed) return;
-    setViewStatus('연결 중…', '', '촬영 기기를 찾는 중…');
+    if (!connFailMsg) setViewStatus('연결 중…', '', '촬영 기기를 찾는 중…');
     // 'json' 방식: 촬영 기기가 보내는 움직임 알림을 받기 위해
     let conn;
     try { conn = peer.connect(target, { reliable: true, serialization: 'json' }); }
     catch (e) { conn = peer.connect(target, { reliable: true }); }   // 혹시 json 방식이 안 되면 기본 방식
     conn.on('data', handleCamData);
     conn.on('close', () => scheduleRetry('촬영이 끊겼습니다. 다시 연결하는 중…'));
+    watchDataConn(conn);   // 2단계: 촬영 기기와 신호 통로 연결 상태 보기
   };
+  retryNow = () => { clearTimeout(retryTimer); try { peer.connections && Object.values(peer.connections).flat().forEach(c => c.close()); } catch (e) {} connect(); };
   const scheduleRetry = (msg) => {
     $('remoteVideo').srcObject = null;
     stopRemoteAudio();
     stopMeter('view');
-    hideMotion(); motionLabel = null; recOn = false; viewersN = null; connInfo = ''; clearTimeout(connTimer); updateMotionInfo();
+    hideMotion(); motionLabel = null; recOn = false; viewersN = null; connInfo = ''; clearTimeout(connTimer); clearTimeout(dataTimer); updateMotionInfo();
     stopFrameWatch();
-    setViewStatus('대기 중', '', msg);
+    setViewStatus('대기 중', '', connFailMsg || msg);
     clearTimeout(retryTimer);
     retryTimer = setTimeout(connect, 3000);
   };
@@ -746,6 +756,75 @@ function cycleVoice() {
 }
 
 /* ---------------- 연결 진단 (보는 쪽) ---------------- */
+let serverTimer = null, dataTimer = null, retryNow = () => {}, connFailMsg = null;
+
+// 촬영 기기와의 신호 통로(데이터 연결)도 영상과 같은 방식으로 연결됨 → 여기서 막히면 "찾는 중"에서 멈춤
+function watchDataConn(conn) {
+  let tries = 0;
+  const attach = () => {
+    const pc = conn.peerConnection;
+    if (!pc) { if (++tries < 20) setTimeout(attach, 100); return; }
+    pc.addEventListener('icecandidate', (e) => {
+      if (e.candidate && /\.local(\s|$)/i.test(e.candidate.candidate)) pc._bakHidden = true;
+    });
+    const onState = () => {
+      const st = pc.iceConnectionState;
+      if (st === 'checking') {
+        if (!connFailMsg) setViewStatus('연결 중…', '', '촬영 기기를 찾았어요. 연결하는 중…');
+        clearTimeout(dataTimer);
+        dataTimer = setTimeout(() => {
+          if (!['connected', 'completed'].includes(pc.iceConnectionState)) showConnFail(pc);
+        }, 12000);
+      } else if (st === 'connected' || st === 'completed') {
+        clearTimeout(dataTimer);
+        hideFixBtn(); connFailMsg = null;
+        if ($('viewScreen').classList.contains('waiting')) setViewStatus('연결 중…', '', '연결됐어요. 영상을 받는 중…');
+      } else if (st === 'failed') {
+        clearTimeout(dataTimer);
+        showConnFail(pc);
+      }
+    };
+    pc.addEventListener('iceconnectionstatechange', onState);
+    onState();
+  };
+  attach();
+}
+
+// 연결 실패 안내 + 내 쪽 주소가 가려져 있으면 "연결 문제 해결" 버튼
+async function showConnFail(pc) {
+  let hidden = !!pc._bakHidden;
+  try {
+    const stats = await pc.getStats();
+    stats.forEach(r => { if (r.type === 'local-candidate' && r.candidateType === 'host' && /\.local$/i.test(r.address || r.ip || '')) hidden = true; });
+  } catch (e) {}
+  const fixed = (() => { try { return localStorage.getItem('fcam-connfix') === '1'; } catch (e) { return false; } })();
+  let msg = '⚠ 촬영 기기와 연결하지 못하고 있어요.';
+  if (hidden && !fixed) {
+    msg += '\n이 브라우저가 와이파이 주소를 가리고 있어요.\n아래 🔧 연결 문제 해결 을 눌러 주세요.';
+    showFixBtn();
+  } else {
+    msg += '\n촬영 폰의 박CTV 앱을 최신으로 업데이트하고 촬영을 다시 시작해 주세요.\n(같은 와이파이인지, 광고 차단 기능이 꺼져 있는지도 확인)';
+  }
+  connFailMsg = msg;   // 자동 재시도 중에도 이 안내를 계속 보여 줌
+  setViewStatus('연결 안 됨', '', msg);
+}
+
+function showFixBtn() { $('fixConnBtn').style.display = 'inline-block'; }
+function hideFixBtn() { $('fixConnBtn').style.display = 'none'; }
+
+// 마이크 권한을 한 번 받으면 브라우저가 와이파이 내부 주소를 가리지 않음 → 같은 와이파이 직접 연결 가능
+async function fixConnection() {
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({ audio: true });
+    st.getTracks().forEach(t => t.stop());   // 권한만 받고 바로 끔 (녹음·전송 없음)
+    try { localStorage.setItem('fcam-connfix', '1'); } catch (e) {}
+    hideFixBtn(); connFailMsg = null;
+    setViewStatus('연결 중…', '', '다시 연결하는 중…');
+    retryNow();
+  } catch (e) {
+    alert('마이크 권한이 필요해요. 브라우저 설정에서 이 사이트의 마이크를 허용해 주세요.\n(권한만 쓰고 녹음은 하지 않아요)');
+  }
+}
 // 어떤 길로 연결됐는지 표시하고, 연결이 안 되면 이유를 안내
 let connInfo = '', connTimer = null;
 function watchConnection(call, onFail) {
@@ -1138,6 +1217,7 @@ $('stopCam').onclick = stopAll;
 $('soundBtn').onclick = toggleSound;
 $('fullBtn').onclick = toggleFull;
 $('talkBtn').onclick = toggleTalk;
+$('fixConnBtn').onclick = fixConnection;
 $('voiceBtn').onclick = cycleVoice;
 updateVoiceBtn();
 $('alertBtn').onclick = toggleAlerts;
