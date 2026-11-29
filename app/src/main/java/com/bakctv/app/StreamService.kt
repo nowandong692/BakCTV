@@ -104,6 +104,7 @@ class StreamService : Service(), PeerJsSignaling.Listener {
     private val orphanCandidates = mutableMapOf<String, MutableList<IceCandidate>>()
 
     private val invert = InvertProcessor()
+    private val mdns by lazy { MdnsResolver(applicationContext) }
     private var lowLight = 0
     private var denoise = false
     private val detector = MotionDetector { e -> onMotion(e) }
@@ -251,6 +252,7 @@ class StreamService : Service(), PeerJsSignaling.Listener {
     }
 
     private fun teardown() {
+        try { mdns.shutdown() } catch (_: Exception) { }
         heartbeatTask?.cancel(false)
         signaling?.close(); signaling = null
         conns.values.toList().forEach { closeConn(it.id) }
@@ -371,7 +373,24 @@ class StreamService : Service(), PeerJsSignaling.Listener {
     private fun handleCandidate(payload: JSONObject) {
         val connId = payload.getString("connectionId")
         val c = payload.getJSONObject("candidate")
-        val cand = IceCandidate(c.optString("sdpMid", "0"), c.optInt("sdpMLineIndex", 0), c.getString("candidate"))
+        val line = c.getString("candidate")
+        val mid = c.optString("sdpMid", "0")
+        val idx = c.optInt("sdpMLineIndex", 0)
+        // 브라우저가 가린 내부 주소(xxxx.local) → 같은 와이파이에서 실제 주소를 알아내서 사용
+        val parts = line.split(' ')
+        if (parts.size > 5 && parts[4].endsWith(".local", ignoreCase = true)) {
+            mdns.resolve(parts[4]) { ip ->
+                if (ip != null) {
+                    val fixed = parts.toMutableList().also { it[4] = ip }.joinToString(" ")
+                    post { addRemoteCandidate(connId, IceCandidate(mid, idx, fixed)) }
+                }
+            }
+            return
+        }
+        addRemoteCandidate(connId, IceCandidate(mid, idx, line))
+    }
+
+    private fun addRemoteCandidate(connId: String, cand: IceCandidate) {
         val conn = conns[connId]
         when {
             conn == null -> orphanCandidates.getOrPut(connId) { mutableListOf() }.add(cand)
@@ -673,7 +692,10 @@ class StreamService : Service(), PeerJsSignaling.Listener {
 
         /** PeerJS 웹 라이브러리 기본값과 같은 STUN/TURN 서버 */
         private val ICE_SERVERS = listOf(
-            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder(listOf(
+                "stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun2.l.google.com:19302",
+            )).createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
             PeerConnection.IceServer.builder(listOf("turn:eu-0.turn.peerjs.com:3478", "turn:us-0.turn.peerjs.com:3478"))
                 .setUsername("peerjs").setPassword("peerjsp").createIceServer(),
         )

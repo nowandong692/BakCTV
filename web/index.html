@@ -181,6 +181,13 @@ let retryTimer = null;
 const calls = new Set();         // 촬영 기기에 연결된 시청자들
 
 // 방 코드 → PeerJS ID (코드를 해시해서 그대로 노출되지 않게)
+// 연결 서버: 주소 확인(STUN) 여러 개 + PeerJS 기본 중계(TURN). 촬영 앱과 같은 목록
+const PEER_OPTS = { config: { iceServers: [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302'] },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' },
+] } };
+
 // 방 코드 → 연결 ID. 일부러 느린 계산(PBKDF2 20만 회)을 써서
 // 남이 코드를 하나씩 넣어 보며 맞히는 시도를 매우 느리게 만든다.
 async function roomId(code) {
@@ -298,7 +305,7 @@ async function startCamera() {
   startMeter(localStream, $('camMeter'), 'cam');
   keepAwake();
 
-  peer = new Peer(await roomId(code));
+  peer = new Peer(await roomId(code), PEER_OPTS);
   peer.on('open', () => setCamStatus('촬영 중 · 대기', 'live'));
 
   // 시청자가 접속하면 → 영상을 보내준다
@@ -490,7 +497,7 @@ async function startViewer() {
   keepAwake();
   const target = await roomId(code);
   viewTarget = target;
-  peer = new Peer();
+  peer = new Peer(PEER_OPTS);
 
   const connect = () => {
     clearTimeout(retryTimer);
@@ -507,7 +514,7 @@ async function startViewer() {
     $('remoteVideo').srcObject = null;
     stopRemoteAudio();
     stopMeter('view');
-    hideMotion(); motionLabel = null; recOn = false; viewersN = null; updateMotionInfo();
+    hideMotion(); motionLabel = null; recOn = false; viewersN = null; connInfo = ''; clearTimeout(connTimer); updateMotionInfo();
     stopFrameWatch();
     setViewStatus('대기 중', '', msg);
     clearTimeout(retryTimer);
@@ -517,6 +524,7 @@ async function startViewer() {
   peer.on('open', connect);
   peer.on('call', (call) => {
     call.answer();  // 영상은 받기만 함
+    watchConnection(call, scheduleRetry);
     call.on('stream', (stream) => {
       $('remoteVideo').srcObject = stream;   // 영상은 video로
       startFrameWatch();
@@ -737,6 +745,43 @@ function cycleVoice() {
   applyVoice();
 }
 
+/* ---------------- 연결 진단 (보는 쪽) ---------------- */
+// 어떤 길로 연결됐는지 표시하고, 연결이 안 되면 이유를 안내
+let connInfo = '', connTimer = null;
+function watchConnection(call, onFail) {
+  const pc = call.peerConnection;
+  if (!pc) return;
+  connInfo = ''; updateMotionInfo();
+  clearTimeout(connTimer);
+  connTimer = setTimeout(() => {
+    if (!['connected', 'completed'].includes(pc.iceConnectionState)) {
+      setViewStatus('연결 중…', '', '촬영 기기를 찾았지만 영상 연결이 늦어지고 있어요…\n(같은 와이파이에서 계속 안 되면 촬영 앱을 최신으로 업데이트해 주세요)');
+    }
+  }, 10000);
+  pc.addEventListener('iceconnectionstatechange', async () => {
+    const st = pc.iceConnectionState;
+    if (st === 'connected' || st === 'completed') {
+      clearTimeout(connTimer);
+      try {
+        const stats = await pc.getStats();
+        let pair = null;
+        stats.forEach(r => { if (r.type === 'transport' && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId); });
+        if (!pair) stats.forEach(r => { if (r.type === 'candidate-pair' && r.state === 'succeeded' && r.nominated) pair = r; });
+        const loc = pair && stats.get(pair.localCandidateId), rem = pair && stats.get(pair.remoteCandidateId);
+        const types = [loc && loc.candidateType, rem && rem.candidateType];
+        connInfo = types.includes('relay') ? '🔁 중계 연결'
+                 : (types[0] === 'host' && types[1] === 'host') ? '📶 와이파이 직접'
+                 : '🌐 인터넷 직접';
+      } catch (e) { connInfo = ''; }
+      updateMotionInfo();
+    } else if (st === 'failed') {
+      clearTimeout(connTimer);
+      connInfo = '';
+      onFail('⚠ 영상 연결에 실패했어요 (직접 연결·중계 모두 실패)\n같은 와이파이라면 촬영 앱을 최신으로 업데이트해 주세요.\n다시 연결하는 중…');
+    }
+  });
+}
+
 /* ---------------- 움직임 알림 (보는 쪽) ---------------- */
 let alertsOn = true;
 try { alertsOn = localStorage.getItem('fcam-alerts') !== '0'; } catch (e) {}
@@ -803,7 +848,7 @@ function positionBox() {
 window.addEventListener('resize', positionBox);
 
 function updateMotionInfo() {
-  let t = (viewersN ? `👀 ${viewersN}명 시청 중 · ` : '') + (recOn ? '🔴 녹화 중 · ' : '');
+  let t = (connInfo ? connInfo + ' · ' : '') + (viewersN ? `👀 ${viewersN}명 시청 중 · ` : '') + (recOn ? '🔴 녹화 중 · ' : '');
   if (motionLabel) t += '👁 ' + motionLabel;
   if (lastMotionAt) t += (t && !t.endsWith(' · ') ? ' · ' : '') + '마지막 ' + fmtTime(lastMotionAt);
   t = t.replace(/ · $/, '');
