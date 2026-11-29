@@ -164,7 +164,7 @@
       <button class="ctrl" id="voiceBtn">🎭 목소리: 그대로</button>
       <button class="ctrl" id="invertBtn">🎨 색상 반전</button>
       <button class="ctrl" id="fullBtn">⛶ 전체화면</button>
-      <button class="ctrl" id="fixConnBtn" style="display:none;background:#f2a33a;color:#111">🔧 연결 문제 해결</button>
+      <button class="ctrl" id="fixConnBtn" style="display:none;background:#f2a33a;color:#111">🔧 같은 와이파이 연결 허용</button>
       <button class="ctrl" id="bgBtn">🖼 배경 바꾸기</button>
       <button class="ctrl" id="bgResetBtn">↺ 기본 배경</button>
       <button class="ctrl danger" id="stopView">■ 나가기</button>
@@ -756,7 +756,7 @@ function cycleVoice() {
 }
 
 /* ---------------- 연결 진단 (보는 쪽) ---------------- */
-let serverTimer = null, dataTimer = null, retryNow = () => {}, connFailMsg = null;
+let serverTimer = null, dataTimer = null, retryNow = () => {}, connFailMsg = null, lastDataPc = null;
 
 // 촬영 기기와의 신호 통로(데이터 연결)도 영상과 같은 방식으로 연결됨 → 여기서 막히면 "찾는 중"에서 멈춤
 function watchDataConn(conn) {
@@ -764,6 +764,7 @@ function watchDataConn(conn) {
   const attach = () => {
     const pc = conn.peerConnection;
     if (!pc) { if (++tries < 20) setTimeout(attach, 100); return; }
+    lastDataPc = pc;
     pc.addEventListener('icecandidate', (e) => {
       if (e.candidate && /\.local(\s|$)/i.test(e.candidate.candidate)) pc._bakHidden = true;
     });
@@ -797,14 +798,14 @@ async function showConnFail(pc) {
     const stats = await pc.getStats();
     stats.forEach(r => { if (r.type === 'local-candidate' && r.candidateType === 'host' && /\.local$/i.test(r.address || r.ip || '')) hidden = true; });
   } catch (e) {}
-  // 마이크 권한이 아직 없으면(= 브라우저가 와이파이 주소를 가릴 수 있음) 항상 해결 버튼 표시
-  let micGranted = false;
-  try { micGranted = (await navigator.permissions.query({ name: 'microphone' })).state === 'granted'; } catch (e) {}
+  // 브라우저의 "로컬 네트워크" 권한이 없으면 같은 와이파이의 촬영 폰에 연결 자체가 막힘
+  const lna = await lnaState();
   let msg = '⚠ 촬영 기기와 연결하지 못하고 있어요.';
-  if (!micGranted) {
-    msg += (hidden ? '\n이 브라우저가 와이파이 주소를 가리고 있어요.' : '\n브라우저가 와이파이 주소를 가리고 있을 수 있어요.')
-         + '\n아래 🔧 연결 문제 해결 을 눌러 주세요.';
+  if (lna === 'prompt') {
+    msg += '\n브라우저가 같은 와이파이의 기기와 연결하는 것을 막고 있어요.\n아래 🔧 같은 와이파이 연결 허용 을 눌러 "허용"해 주세요.';
     showFixBtn();
+  } else if (lna === 'denied') {
+    msg += '\n이 사이트의 "로컬 네트워크" 권한이 차단되어 있어요.\n주소창 왼쪽 자물쇠(ⓘ) → 권한 → 로컬 네트워크 → 허용 으로 바꾼 뒤 다시 열어 주세요.';
   } else {
     msg += '\n촬영 폰의 박CTV 앱을 최신으로 업데이트하고 촬영을 다시 시작해 주세요.\n(같은 와이파이인지, 광고 차단 기능이 꺼져 있는지도 확인)';
   }
@@ -833,19 +834,38 @@ async function iceDiag(pc) {
 function showFixBtn() { $('fixConnBtn').style.display = 'inline-block'; }
 function hideFixBtn() { $('fixConnBtn').style.display = 'none'; }
 
-// 마이크 권한을 한 번 받으면 브라우저가 와이파이 내부 주소를 가리지 않음 → 같은 와이파이 직접 연결 가능
+// 브라우저 "로컬 네트워크 접근" 권한 상태: granted / prompt / denied / unsupported(앱 안 보기 화면 등)
+async function lnaState() {
+  for (const name of ['local-network', 'local-network-access']) {
+    try { return (await navigator.permissions.query({ name })).state; } catch (e) {}
+  }
+  return 'unsupported';
+}
+
+// 🔧 같은 와이파이 연결 허용: 집 안 주소로 작은 요청을 보내 브라우저의 "로컬 네트워크" 허용 창을 띄움
 async function fixConnection() {
+  let ip = '192.168.0.1';
+  try {   // 가능하면 촬영 폰의 집 안 주소로
+    const pc = lastDataPc;
+    if (pc) (await pc.getStats()).forEach(r => {
+      if (r.type === 'remote-candidate' && r.candidateType === 'host' && /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(r.address || '')) ip = r.address;
+    });
+  } catch (e) {}
   try {
-    const st = await navigator.mediaDevices.getUserMedia({ audio: true });
-    st.getTracks().forEach(t => t.stop());   // 권한만 받고 바로 끔 (녹음·전송 없음)
-    try { localStorage.setItem('fcam-connfix', '1'); } catch (e) {}
+    await fetch(`http://${ip}:9/`, { mode: 'no-cors', cache: 'no-store', targetAddressSpace: 'local' });
+  } catch (e) { /* 응답은 필요 없음. 허용 창을 띄우는 것이 목적 */ }
+  const st = await lnaState();
+  if (st === 'granted' || st === 'unsupported') {
     hideFixBtn(); connFailMsg = null;
     setViewStatus('연결 중…', '', '다시 연결하는 중…');
     retryNow();
-  } catch (e) {
-    alert('마이크 권한이 필요해요. 브라우저 설정에서 이 사이트의 마이크를 허용해 주세요.\n(권한만 쓰고 녹음은 하지 않아요)');
+  } else if (st === 'denied') {
+    alert('"로컬 네트워크" 권한이 차단되어 있어요.\n주소창 왼쪽 자물쇠(ⓘ) → 권한 → 로컬 네트워크 → 허용 으로 바꾼 뒤 다시 열어 주세요.');
+  } else {
+    alert('허용 창이 뜨면 "허용"을 눌러 주세요. 창이 안 뜨면 주소창 왼쪽 자물쇠(ⓘ) → 권한 → 로컬 네트워크 → 허용 으로 바꿔 주세요.');
   }
 }
+
 // 어떤 길로 연결됐는지 표시하고, 연결이 안 되면 이유를 안내
 let connInfo = '', connTimer = null;
 function watchConnection(call, onFail) {
