@@ -1,5 +1,5 @@
 // 가족 캠 서비스 워커
-const CACHE = 'family-cam-v34';
+const CACHE = 'family-cam-v35';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './icon-maskable.png', './apple-touch-icon.png', './bg-default.jpg',
@@ -27,7 +27,10 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   // 화면(HTML)은 브라우저 캐시를 거치지 않고 항상 최신으로 받음 (GitHub Pages 10분 캐시 회피)
-  const req = (e.request.mode === 'navigate') ? new Request(e.request, { cache: 'no-store' }) : e.request;
+  // 화면(HTML)은 주소만으로 새로 요청 (오래된 크롬 엔진은 페이지 이동 요청을 복사해 바꾸면 오류가 남)
+  const req = (e.request.mode === 'navigate')
+    ? new Request(e.request.url, { cache: 'no-store', credentials: 'same-origin' })
+    : e.request;
   e.respondWith(
     fetch(req)
       .then((res) => {
