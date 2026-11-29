@@ -808,8 +808,26 @@ async function showConnFail(pc) {
   } else {
     msg += '\n촬영 폰의 박CTV 앱을 최신으로 업데이트하고 촬영을 다시 시작해 주세요.\n(같은 와이파이인지, 광고 차단 기능이 꺼져 있는지도 확인)';
   }
-  connFailMsg = msg;   // 자동 재시도 중에도 이 안내를 계속 보여 줌
+  msg += '\n\n' + await iceDiag(pc);
+  connFailMsg = msg;
   setViewStatus('연결 안 됨', '', msg);
+}
+
+// 진단: 양쪽이 내놓은 연결 후보 종류와 연결 시도 결과 (원인 파악용)
+async function iceDiag(pc) {
+  const cnt = (o, k) => { o[k] = (o[k] || 0) + 1; };
+  const loc = {}, rem = {};
+  let pairs = 0, ok = 0, fail = 0, hiddenL = 0, hiddenR = 0;
+  try {
+    const stats = await pc.getStats();
+    stats.forEach(r => {
+      if (r.type === 'local-candidate') { cnt(loc, r.candidateType + (r.protocol === 'tcp' ? '/tcp' : '')); if (/\.local$/i.test(r.address || '')) hiddenL++; }
+      if (r.type === 'remote-candidate') { cnt(rem, r.candidateType); if (/\.local$/i.test(r.address || '')) hiddenR++; }
+      if (r.type === 'candidate-pair') { pairs++; if (r.state === 'succeeded') ok++; if (r.state === 'failed') fail++; }
+    });
+  } catch (e) { return '[진단 실패]'; }
+  const fmt = o => Object.keys(o).length ? Object.entries(o).map(([k, v]) => `${k}${v}`).join(' ') : '없음';
+  return `[진단] 내 쪽: ${fmt(loc)}${hiddenL ? ' (가림' + hiddenL + ')' : ''}\n촬영폰: ${fmt(rem)}${hiddenR ? ' (가림' + hiddenR + ')' : ''}\n시도 ${pairs} · 성공 ${ok} · 실패 ${fail} · ICE ${pc.iceConnectionState}`;
 }
 
 function showFixBtn() { $('fixConnBtn').style.display = 'inline-block'; }
