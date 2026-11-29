@@ -34,6 +34,9 @@
   .code-check { min-height: 20px; font-size: 14px; margin-top: -8px; }
   .code-check.ok { color: #30a46c; }
   .code-check.bad { color: #f2a33a; }
+  .samsung-note { display: none; background: #1d2a4d; border: 1px solid #3e63dd; border-radius: 12px;
+    padding: 12px 14px; max-width: 320px; font-size: 14px; line-height: 1.5; color: #dde; text-align: center; }
+  .samsung-note .btn { margin-top: 10px; padding: 12px; font-size: 16px; }
   #iosHint { display: none; background: #222; border: 1px solid #444; border-radius: 12px;
     padding: 12px 14px; max-width: 320px; font-size: 14px; line-height: 1.5; color: #ccc; text-align: center; }
 
@@ -117,6 +120,10 @@
   <button class="btn cam" id="startCam">이 기기로 촬영하기</button>
   <button class="btn view" id="startView">다른 기기 영상 보기</button>
   <p class="hint">두 기기에 같은 방 코드를 입력하세요.<br>10자 이상, 글자와 숫자를 섞어 주세요.</p>
+  <div id="samsungNote" class="samsung-note">
+    삼성 인터넷에서는 <b>집 와이파이로 볼 때</b> 영상이 안 나올 수 있어요.<br>크롬으로 열면 잘 보여요.
+    <button class="btn view" id="homeChromeBtn">🌐 크롬으로 열기</button>
+  </div>
   <button class="btn install" id="installBtn">📲 앱으로 설치하기</button>
   <div id="iosHint">📲 앱으로 설치하려면<br>Safari 아래쪽 <b>공유 버튼</b> → <b>홈 화면에 추가</b></div>
 </div>
@@ -1358,6 +1365,11 @@ let autoView = false;
 })();
 checkCodeInput();
 $('chromeBtn').onclick = openInChrome;
+// 삼성 인터넷이면 첫 화면에 바로 크롬 안내 (실패를 기다리지 않게)
+if (isSamsungBrowser) {
+  $('samsungNote').style.display = 'block';
+  $('homeChromeBtn').onclick = openInChrome;
+}
 if (autoView && !$('startView').disabled) setTimeout(() => $('startView').click(), 300);
 
 /* ---------------- 앱 설치 (PWA) ---------------- */
