@@ -797,10 +797,13 @@ async function showConnFail(pc) {
     const stats = await pc.getStats();
     stats.forEach(r => { if (r.type === 'local-candidate' && r.candidateType === 'host' && /\.local$/i.test(r.address || r.ip || '')) hidden = true; });
   } catch (e) {}
-  const fixed = (() => { try { return localStorage.getItem('fcam-connfix') === '1'; } catch (e) { return false; } })();
+  // 마이크 권한이 아직 없으면(= 브라우저가 와이파이 주소를 가릴 수 있음) 항상 해결 버튼 표시
+  let micGranted = false;
+  try { micGranted = (await navigator.permissions.query({ name: 'microphone' })).state === 'granted'; } catch (e) {}
   let msg = '⚠ 촬영 기기와 연결하지 못하고 있어요.';
-  if (hidden && !fixed) {
-    msg += '\n이 브라우저가 와이파이 주소를 가리고 있어요.\n아래 🔧 연결 문제 해결 을 눌러 주세요.';
+  if (!micGranted) {
+    msg += (hidden ? '\n이 브라우저가 와이파이 주소를 가리고 있어요.' : '\n브라우저가 와이파이 주소를 가리고 있을 수 있어요.')
+         + '\n아래 🔧 연결 문제 해결 을 눌러 주세요.';
     showFixBtn();
   } else {
     msg += '\n촬영 폰의 박CTV 앱을 최신으로 업데이트하고 촬영을 다시 시작해 주세요.\n(같은 와이파이인지, 광고 차단 기능이 꺼져 있는지도 확인)';
