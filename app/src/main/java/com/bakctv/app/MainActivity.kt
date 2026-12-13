@@ -270,18 +270,22 @@ class MainActivity : Activity() {
         startStop.setTextColor(if (startStop.isEnabled) 0xFFFFFFFF.toInt() else 0xFF9A9A9A.toInt())
     }
 
+    // SurfaceViewRenderer 는 화면(Surface)이 만들어지기 '전에' init 해야 그려짐.
+    // 그래서 숨겨 둔 상태에서 init → 그다음에 보이게 해서 화면이 새로 만들어지도록 함
     private fun attachPreview() {
         if (previewAttached) return
         val ctx = StreamService.current?.eglContext() ?: return
         preview.init(ctx, null)
         preview.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
         StreamService.addPreview(preview)
+        preview.visibility = View.VISIBLE
         previewAttached = true
     }
 
     private fun detachPreview() {
         if (!previewAttached) return
         StreamService.removePreview(preview)
+        preview.visibility = View.GONE   // 화면을 먼저 없앤 뒤 정리
         preview.release()
         previewAttached = false
     }

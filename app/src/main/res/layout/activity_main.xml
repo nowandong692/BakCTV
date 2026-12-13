@@ -12,10 +12,12 @@
         android:layout_weight="1"
         android:background="#000000">
 
+        <!-- 미리보기: 그리기 준비(init)를 마친 뒤에 보이게 함 (먼저 보이면 화면이 검게 남음) -->
         <org.webrtc.SurfaceViewRenderer
             android:id="@+id/preview"
             android:layout_width="match_parent"
-            android:layout_height="match_parent" />
+            android:layout_height="match_parent"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/placeholder"
