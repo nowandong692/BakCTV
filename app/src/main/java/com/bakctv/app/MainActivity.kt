@@ -3,6 +3,7 @@ package com.bakctv.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -17,6 +18,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
@@ -114,6 +116,59 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         updater.resumeIfPending()   // '이 출처 허용' 설정에서 돌아온 경우 설치 이어가기
+        checkBackground()           // 설정에서 돌아오면 다시 점검
+    }
+
+    // ---------------------------------------------------------------- 백그라운드 실행 점검
+
+    private enum class BgProblem { BATTERY, RESTRICTED, NOTIFICATION }
+
+    /** 화면을 끄면 촬영이 멈출 수 있는 설정 찾기 */
+    private fun backgroundProblems(): List<BgProblem> {
+        val out = mutableListOf<BgProblem>()
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        if (!pm.isIgnoringBatteryOptimizations(packageName)) out += BgProblem.BATTERY
+        if (Build.VERSION.SDK_INT >= 28 && (getSystemService(ACTIVITY_SERVICE) as ActivityManager).isBackgroundRestricted) {
+            out += BgProblem.RESTRICTED
+        }
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) out += BgProblem.NOTIFICATION
+        return out
+    }
+
+    private fun checkBackground() {
+        val box = findViewById<View>(R.id.bgWarnBox)
+        val problems = backgroundProblems()
+        if (problems.isEmpty()) { box.visibility = View.GONE; return }
+        val lines = mutableListOf("⚠ 화면을 끄면 촬영이 멈출 수 있어요")
+        if (BgProblem.RESTRICTED in problems) lines += "• 백그라운드 사용이 제한되어 있어요"
+        if (BgProblem.BATTERY in problems) lines += "• 배터리 최적화가 켜져 있어요"
+        if (BgProblem.NOTIFICATION in problems) lines += "• 알림이 꺼져 있어요 (촬영 중 표시가 안 보여요)"
+        if (Build.MANUFACTURER.equals("samsung", ignoreCase = true)) {
+            lines += "삼성: 설정 → 배터리(디바이스 케어) → 백그라운드 사용 제한 → '절전 예외 앱'에 박CTV 추가도 해 주세요"
+        }
+        findViewById<TextView>(R.id.bgWarnText).text = lines.joinToString("\n")
+        findViewById<Button>(R.id.bgWarnFix).setOnClickListener { fixBackground(problems.first()) }
+        box.visibility = View.VISIBLE
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun fixBackground(p: BgProblem) {
+        try {
+            when (p) {
+                BgProblem.BATTERY -> startActivity(
+                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                )
+                BgProblem.RESTRICTED -> {
+                    Toast.makeText(this, "배터리 → '백그라운드 사용 제한'을 해제해 주세요", Toast.LENGTH_LONG).show()
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }
+                BgProblem.NOTIFICATION -> startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                )
+            }
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
     }
 
     override fun onStop() {

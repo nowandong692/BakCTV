@@ -202,7 +202,10 @@ class StreamService : Service(), PeerJsSignaling.Listener {
             adm.release()  // 팩토리가 참조를 가지고 있음
 
             // 카메라 (기본: 후면) — ISO·노출을 직접 조절하는 박CTV 전용 카메라
-            val cap = BakCameraCapturer { msg -> post { setStatus(msg) } }
+            val cap = BakCameraCapturer(
+                errorCb = { msg -> post { setStatus(msg) } },
+                recoveredCb = { post { detector.reset(); updateCounts() } },   // 다시 연결되면 상태 원래대로
+            )
             capturer = cap
             front = false
             lowLight = prefs.getInt("lowLight", 0)

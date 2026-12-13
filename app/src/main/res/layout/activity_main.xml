@@ -76,6 +76,34 @@
         android:orientation="vertical"
         android:padding="16dp">
 
+        <!-- 백그라운드 실행 점검: 화면을 끄면 촬영이 멈출 수 있는 설정이 있으면 표시 -->
+        <LinearLayout
+            android:id="@+id/bgWarnBox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:background="#33F2A33A"
+            android:orientation="vertical"
+            android:padding="10dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/bgWarnText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="#FFD9A0"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/bgWarnFix"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="6dp"
+                android:backgroundTint="#F2A33A"
+                android:text="설정하기"
+                android:textColor="#111111" />
+        </LinearLayout>
+
         <EditText
             android:id="@+id/code"
             android:layout_width="match_parent"

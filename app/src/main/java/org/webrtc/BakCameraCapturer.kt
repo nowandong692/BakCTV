@@ -32,7 +32,16 @@ import kotlin.math.abs
  */
 class BakCameraCapturer(
     private val errorCb: (String) -> Unit,
+    private val recoveredCb: () -> Unit = {},
 ) : VideoCapturer {
+
+    // 카메라가 끊기면 자동으로 다시 연결 (다른 앱·얼굴 인식 잠금 해제 등이 카메라를 잠깐 가져가는 경우)
+    @Volatile private var stopped = false
+    private var reopenPending = false
+    private var reopenDelay = 2000L
+    private var startedOnce = false
+    private var availability: CameraManager.AvailabilityCallback? = null
+    private val reopenTask = Runnable { if (!stopped && device == null) open() }
 
     private lateinit var context: Context
     private lateinit var helper: SurfaceTextureHelper
@@ -74,8 +83,27 @@ class BakCameraCapturer(
 
     override fun startCapture(width: Int, height: Int, framerate: Int) {
         reqW = width; reqH = height
+        stopped = false
         startOrientation()
+        // 다른 앱이 카메라를 놓아 주면 바로 다시 연결
+        availability = object : CameraManager.AvailabilityCallback() {
+            override fun onCameraAvailable(id: String) {
+                if (reopenPending && !stopped && device == null && (cameraId == null || id == cameraId)) {
+                    handler.removeCallbacks(reopenTask)
+                    handler.post(reopenTask)
+                }
+            }
+        }.also { manager.registerAvailabilityCallback(it, handler) }
         handler.post { open() }
+    }
+
+    /** 끊겼을 때 다시 연결 예약 (2초 → 최대 10초 간격으로 계속 시도) */
+    private fun scheduleReopen() {
+        if (stopped) return
+        reopenPending = true
+        handler.removeCallbacks(reopenTask)
+        handler.postDelayed(reopenTask, reopenDelay)
+        reopenDelay = minOf(reopenDelay * 2, 10_000L)
     }
 
     private fun startOrientation() {
@@ -93,6 +121,10 @@ class BakCameraCapturer(
     }
 
     override fun stopCapture() {
+        stopped = true
+        handler.removeCallbacks(reopenTask)
+        availability?.let { try { manager.unregisterAvailabilityCallback(it) } catch (_: Exception) { } }
+        availability = null
         orientationListener?.disable(); orientationListener = null
         runAndWait { close(); if (listening) { helper.stopListening(); listening = false } }
         observer.onCapturerStopped()
@@ -152,21 +184,25 @@ class BakCameraCapturer(
 
             manager.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(d: CameraDevice) {
+                    if (stopped) { d.close(); return }
                     device = d
                     createSession()
                 }
                 override fun onDisconnected(d: CameraDevice) {
-                    d.close(); if (device == d) device = null
-                    errorCb("카메라 연결이 끊겼어요")
+                    d.close(); if (device == d) { device = null; session = null }
+                    errorCb("카메라 연결이 끊겼어요. 다시 연결하는 중…")
+                    scheduleReopen()
                 }
                 override fun onError(d: CameraDevice, error: Int) {
-                    d.close(); if (device == d) device = null
-                    errorCb("카메라 오류 ($error)")
+                    d.close(); if (device == d) { device = null; session = null }
+                    errorCb("카메라를 다른 곳에서 쓰고 있어요 (오류 $error). 다시 연결하는 중…")
+                    scheduleReopen()
                 }
             }, handler)
         } catch (e: Exception) {
             errorCb("카메라를 켤 수 없어요: ${e.message}")
-            observer.onCapturerStarted(false)
+            if (!startedOnce) observer.onCapturerStarted(false)
+            scheduleReopen()
         }
     }
 
@@ -180,10 +216,16 @@ class BakCameraCapturer(
                     session = cs
                     applyRequest()
                     observer.onCapturerStarted(true)
+                    if (reopenPending) recoveredCb()   // 다시 연결됨
+                    startedOnce = true
+                    reopenPending = false
+                    reopenDelay = 2000L
                 }
                 override fun onConfigureFailed(cs: CameraCaptureSession) {
-                    errorCb("카메라 설정에 실패했어요")
-                    observer.onCapturerStarted(false)
+                    errorCb("카메라 설정에 실패했어요. 다시 연결하는 중…")
+                    if (!startedOnce) observer.onCapturerStarted(false)
+                    close()
+                    scheduleReopen()
                 }
             }, handler)
         } catch (e: Exception) {
