@@ -78,6 +78,9 @@
   #viewScreen:-webkit-full-screen .controls, #viewScreen:-webkit-full-screen .topbar { display: none !important; }
   #viewScreen.fs .zoom-badge { bottom: 24px; }
   #viewScreen.fs { position: fixed; inset: 0; z-index: 50; background: #000; }
+  .ctrl.rec { background: #e5484d; }
+  .rec-badge { display: none; position: absolute; top: 58px; right: 12px; background: #e5484de6; color: #fff;
+    padding: 6px 12px; border-radius: 14px; font-size: 14px; font-weight: 700; pointer-events: none; }
   .zoom-wrap { position: absolute; inset: 0; transform-origin: 0 0; touch-action: none; will-change: transform; }
   .zoom-badge { display: none; position: absolute; left: 12px; bottom: 150px; background: #000a; color: #fff;
     padding: 6px 12px; border-radius: 14px; font-size: 13px; pointer-events: none; }
@@ -158,6 +161,7 @@
       <div id="motionBox" class="motion-box"></div>
     </div>
     <div id="zoomBadge" class="zoom-badge"></div>
+    <div id="recBadge" class="rec-badge"></div>
     <audio id="remoteAudio" autoplay playsinline></audio>
     <div class="msg" id="viewMsg"><span class="msg-text" id="viewMsgText">촬영 기기를 찾는 중…</span></div>
     <input type="file" id="bgFile" accept="image/*" hidden>
@@ -171,6 +175,7 @@
     <div class="controls">
       <button class="ctrl" id="soundBtn">🔊 소리 끄기</button>
       <button class="ctrl" id="alertBtn">🔔 알림 켜짐</button>
+      <button class="ctrl" id="recBtn">⏺ 녹화</button>
       <button class="ctrl" id="talkBtn">🎙 말하기</button>
       <button class="ctrl" id="voiceBtn">🎭 목소리: 그대로</button>
       <button class="ctrl" id="invertBtn">🎨 색상 반전</button>
@@ -562,6 +567,7 @@ async function startViewer() {
   };
   retryNow = () => { clearTimeout(retryTimer); try { peer.connections && Object.values(peer.connections).flat().forEach(c => c.close()); } catch (e) {} connect(); };
   const scheduleRetry = (msg) => {
+    stopViewerRecording();   // 영상이 끊기면 지금까지 녹화한 것을 저장
     $('remoteVideo').srcObject = null;
     stopRemoteAudio();
     stopMeter('view');
@@ -975,6 +981,104 @@ function watchConnection(call, onFail) {
   });
 }
 
+/* ---------------- 보는 쪽 녹화 ----------------
+ * 브라우저: 녹화한 조각을 모아 두었다가 끝나면 '다운로드'로 저장 (메모리 때문에 최대 10분)
+ * 박CTV 앱 안 보기 화면: 1초마다 조각을 앱으로 넘겨 바로 파일에 씀 → 갤러리 '박CTV' (최대 60분) */
+let vrec = null, vrecTimer = null;
+const hasNativeSave = () => !!(window.BakCTVNative && window.BakCTVNative.begin);
+
+function pickRecMime() {
+  // 갤러리·다른 폰에서 잘 열리는 순서: MP4(H.264+AAC) → WebM(VP8+Opus) → 그 밖
+  const list = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+  for (const m of list) { try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) {} }
+  return '';
+}
+function recStamp() {
+  const d = new Date(), p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+function blobToB64(blob) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    // 형식 이름에 쉼표가 들어 있을 수 있어서(codecs=vp8,opus) 'base64,' 뒤를 잘라냄
+    r.onload = () => { const s = String(r.result), i = s.indexOf('base64,'); res(i >= 0 ? s.slice(i + 7) : ''); };
+    r.onerror = rej;
+    r.readAsDataURL(blob);
+  });
+}
+
+function toggleViewerRecording() { if (vrec) stopViewerRecording(); else startViewerRecording(); }
+
+function startViewerRecording() {
+  const stream = $('remoteVideo').srcObject;
+  if (!stream || !stream.getVideoTracks().length) { alert('영상이 나오는 중에 녹화할 수 있어요.'); return; }
+  if (!window.MediaRecorder) { alert('이 브라우저는 녹화를 지원하지 않아요. 크롬이나 박CTV 앱으로 열어 주세요.'); return; }
+  const mime = pickRecMime();
+  const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+  const name = `박CTV_보기_${recStamp()}.${ext}`;
+  let mr;
+  try { mr = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 2500000 } : {}); }
+  catch (e) { alert('녹화를 시작하지 못했어요.'); return; }
+  const type = (mr.mimeType || mime || 'video/webm').split(';')[0];
+  let native = false;
+  if (hasNativeSave()) { try { native = !!window.BakCTVNative.begin(name, type); } catch (e) { native = false; } }
+  const r = { mr, chunks: [], native, name, type, startedAt: Date.now(), q: Promise.resolve(), failed: false };
+  mr.ondataavailable = (e) => {
+    if (!e.data || !e.data.size) return;
+    if (r.native) {
+      const blob = e.data;
+      r.q = r.q.then(() => blobToB64(blob)).then((b64) => { if (!window.BakCTVNative.chunk(b64)) r.failed = true; })
+                .catch(() => { r.failed = true; });
+    } else r.chunks.push(e.data);
+  };
+  mr.onstop = () => finishViewerRecording(r);
+  mr.start(1000);   // 1초마다 조각
+  vrec = r;
+  const limit = native ? 60 * 60 : 10 * 60;   // 초
+  clearInterval(vrecTimer);
+  vrecTimer = setInterval(() => {
+    const sec = Math.floor((Date.now() - r.startedAt) / 1000);
+    $('recBadge').textContent = `⏺ 녹화 중 ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    if (sec >= limit) { stopViewerRecording(); showBadge(`녹화는 최대 ${limit / 60}분이라 저장했어요`, 3000); }
+  }, 500);
+  $('recBadge').textContent = '⏺ 녹화 중 0:00';
+  $('recBadge').style.display = 'block';
+  $('recBtn').textContent = '⏹ 녹화 끝';
+  $('recBtn').classList.add('rec');
+}
+
+function stopViewerRecording() {
+  if (!vrec) return;
+  const r = vrec;
+  vrec = null;
+  clearInterval(vrecTimer);
+  $('recBadge').style.display = 'none';
+  $('recBtn').textContent = '⏺ 녹화';
+  $('recBtn').classList.remove('rec');
+  try { if (r.mr.state !== 'inactive') r.mr.stop(); else finishViewerRecording(r); } catch (e) { finishViewerRecording(r); }
+}
+
+async function finishViewerRecording(r) {
+  if (r.done) return;
+  r.done = true;
+  if (r.native) {
+    await r.q;
+    let where = '';
+    try { where = r.failed ? (window.BakCTVNative.abort(), '') : window.BakCTVNative.end(); } catch (e) { where = ''; }
+    showBadge(where === 'gallery' ? '저장했어요: 갤러리 → 박CTV 앨범'
+            : where === 'app' ? '저장했어요: 박CTV 앱 폴더' : '녹화를 저장하지 못했어요', 3500);
+    return;
+  }
+  if (!r.chunks.length) { showBadge('녹화된 내용이 없어요', 2500); return; }
+  const blob = new Blob(r.chunks, { type: r.type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = r.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  showBadge('저장했어요: 다운로드 폴더', 3500);
+}
+
 /* ---------------- 움직임 알림 (보는 쪽) ---------------- */
 let alertsOn = true;
 try { alertsOn = localStorage.getItem('fcam-alerts') !== '0'; } catch (e) {}
@@ -1300,6 +1404,7 @@ function localPt(e) { const r = $('zoomWrap').parentElement.getBoundingClientRec
 
 /* ---------------- 공통 ---------------- */
 function stopAll() {
+  stopViewerRecording();
   clearTimeout(retryTimer);
   stopTalk();
   hideCover();
@@ -1331,6 +1436,7 @@ $('stopCam').onclick = stopAll;
 $('soundBtn').onclick = toggleSound;
 $('fullBtn').onclick = toggleFull;
 $('talkBtn').onclick = toggleTalk;
+$('recBtn').onclick = toggleViewerRecording;
 $('fixConnBtn').onclick = fixConnection;
 $('voiceBtn').onclick = cycleVoice;
 updateVoiceBtn();

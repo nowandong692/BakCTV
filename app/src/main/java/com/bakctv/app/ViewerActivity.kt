@@ -32,6 +32,7 @@ class ViewerActivity : Activity() {
     private var fullscreenView: View? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private var autoStarted = false
+    @Volatile private var pageHost: String? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -50,8 +51,14 @@ class ViewerActivity : Activity() {
             mediaPlaybackRequiresUserGesture = false   // 소리 자동 재생 허용
             userAgentString = "$userAgentString BakCTVApp"
         }
+        // "⏺ 녹화" 저장 통로: 박CTV 웹 화면에서만 쓰도록 주소 확인
+        val appHost = Uri.parse(getString(R.string.app_url)).host
+        web.addJavascriptInterface(ViewerSaveBridge(applicationContext) { pageHost == appHost }, "BakCTVNative")
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = false
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                pageHost = Uri.parse(url).host
+            }
             override fun onPageFinished(view: WebView, url: String) {
                 if (!autoStarted) { autoStarted = true; autoStartViewer() }
             }
